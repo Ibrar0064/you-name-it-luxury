@@ -1,0 +1,85 @@
+name: Submit sitemap URLs to IndexNow
+
+on:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "15 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: indexnow-submission
+  cancel-in-progress: false
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out website
+        uses: actions/checkout@v4
+
+      - name: Prepare IndexNow request
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          KEY_FILE=""
+          for file in ./*.txt; do
+            [ -f "$file" ] || continue
+            candidate="$(basename "$file" .txt)"
+            if [[ "$candidate" =~ ^[a-fA-F0-9]{32}$ ]] && [ "$(tr -d '\r\n' < "$file")" = "$candidate" ]; then
+              KEY_FILE="$file"
+              break
+            fi
+          done
+
+          if [ -z "$KEY_FILE" ]; then
+            echo "No matching 32-character IndexNow key file found in the repository root."
+            exit 1
+          fi
+
+          KEY="$(basename "$KEY_FILE" .txt)"
+          KEY_LOCATION="https://you-name-it-luxury.onrender.com/$(basename "$KEY_FILE")"
+          export INDEXNOW_KEY="$KEY"
+          export INDEXNOW_KEY_LOCATION="$KEY_LOCATION"
+          node <<'NODE'
+          const fs = require('fs');
+          const sitemap = fs.readFileSync('sitemap.xml', 'utf8');
+          const urls = [...sitemap.matchAll(/<loc>\s*(.*?)\s*<\/loc>/g)].map(m => m[1].trim());
+          const host = 'you-name-it-luxury.onrender.com';
+          const valid = urls.filter(url => {
+            try { return new URL(url).host === host && new URL(url).protocol === 'https:'; }
+            catch { return false; }
+          });
+          if (!valid.length) throw new Error('No valid website URLs were found in sitemap.xml');
+          fs.writeFileSync('/tmp/indexnow-payload.json', JSON.stringify({
+            host,
+            key: process.env.INDEXNOW_KEY,
+            keyLocation: process.env.INDEXNOW_KEY_LOCATION,
+            urlList: valid
+          }));
+          console.log(`Prepared IndexNow notification for ${valid.length} sitemap URLs.`);
+          NODE
+        env:
+
+      - name: Submit sitemap URLs to IndexNow
+        shell: bash
+        run: |
+          set -euo pipefail
+          STATUS="$(curl --silent --show-error --output /tmp/indexnow-response.txt --write-out '%{http_code}' \
+            --request POST 'https://api.indexnow.org/indexnow' \
+            --header 'Content-Type: application/json; charset=utf-8' \
+            --data-binary '@/tmp/indexnow-payload.json')"
+          echo "IndexNow HTTP status: $STATUS"
+          if [ -s /tmp/indexnow-response.txt ]; then
+            cat /tmp/indexnow-response.txt
+          fi
+          case "$STATUS" in
+            200|202) echo "IndexNow accepted the URL notification."; ;;
+            *) echo "IndexNow did not accept the notification. Review the HTTP status above."; exit 1 ;;
+          esac
