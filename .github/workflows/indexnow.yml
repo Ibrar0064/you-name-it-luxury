@@ -23,7 +23,6 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Prepare IndexNow request
-        id: prepare
         shell: bash
         run: |
           set -euo pipefail
@@ -65,8 +64,7 @@ jobs:
           }));
           console.log(`Prepared IndexNow notification for ${valid.length} sitemap URLs.`);
           NODE
-        env:
-
+        
       - name: Submit sitemap URLs to IndexNow
         shell: bash
         run: |
